@@ -1,0 +1,14 @@
+{
+  "serverUrl": "https://muraqib.vercel.app",
+  "deviceKey": "ضع-مفتاح-الجهاز-من-لوحة-المالك",
+  "cameraRtsp": "rtsp://user:pass@192.168.1.50:554/stream",
+  "clipSeconds": 20,
+  "scanRestartMs": 10000,
+  "outOfRangeSec": 45,
+  "tagStillSec": 900,
+  "flushMs": 15000,
+  "tags": [
+    { "bleId": "aa:bb:cc:dd:ee:01", "employeeId": "uuid-الموظف-1" },
+    { "bleId": "aa:bb:cc:dd:ee:02", "employeeId": "uuid-الموظف-2" }
+  ]
+}

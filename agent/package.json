@@ -1,0 +1,12 @@
+{
+  "name": "muraqib-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "برنامج جهاز المحل: يلتقط تواقات البلوتوث + الحركة + الإشارة، يعمل دون نت، ويرسل الأحداث لسيرفر مراقب.",
+  "type": "module",
+  "bin": { "muraqib-agent": "index.js" },
+  "scripts": { "start": "node index.js" },
+  "dependencies": {
+    "@abandonware/noble": "^1.9.2-25"
+  }
+}
