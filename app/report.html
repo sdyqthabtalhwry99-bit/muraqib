@@ -18,8 +18,8 @@ table{width:100%;border-collapse:collapse}td,th{padding:5px 6px;border-bottom:1p
 .st{font-weight:700;white-space:nowrap}.pass{color:#0a8f5a}.fail{color:#d1343f}.review{color:#b86e00}.not_run{color:#6b7785}.unavailable{color:#6941c6}
 .grades{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.grades div{border:1px solid var(--line);border-radius:8px;padding:8px}.grades b{font-size:20px;display:block}
 .crit{background:#fdeaec;color:#d1343f;padding:8px 10px;border-radius:8px;font-weight:600;margin-top:8px}
-.photos{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.photos figure{margin:0;position:relative}.photos img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:6px}
-.photos canvas{position:absolute;inset:0;width:100%;height:100%}.photos figcaption{font-size:11px;color:var(--mut)}
+.photos{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.photos figure{margin:0;position:relative}.photos{align-items:start}.photos img{width:100%;height:auto;display:block;border-radius:6px}
+.photos canvas{position:absolute;top:0;left:0;width:100%;height:0}.photos figcaption{font-size:11px;color:var(--mut)}
 .sign{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:40px}.sign div{border-top:1px solid var(--ink);padding-top:6px;color:var(--mut)}
 .legend{font-size:11.5px;color:var(--mut)}.big{font-size:22px;font-weight:700}
 footer{margin-top:20px;font-size:11px;color:var(--mut);border-top:1px solid var(--line);padding-top:8px}

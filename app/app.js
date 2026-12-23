@@ -1,5 +1,5 @@
 // TESTERA | تيستيرا — shop app. No AI: every value comes from the device, the phone test page, or staff.
-import { L, NEXT, sar, r2, purchaseOptions, repairTotals, testsFor, PHOTO_SLOTS, missingPhotos } from './calc.js';
+import { L, NEXT, sar, r2, purchaseOptions, repairTotals, testsFor, PHOTO_SLOTS, missingPhotos, diagnose, PARTS_AR } from './calc.js';
 
 const CFG = window.TESTERA_CONFIG || {};
 let KEY = CFG.key; try { KEY = KEY || localStorage.getItem('testera_key') || ''; } catch (e) {}
@@ -43,6 +43,18 @@ async function boot() {
   await loadMe();
   route();
 }
+// دالة الخادم للحسابات: تفعيل محل جديد، وإضافة الموظفين
+async function accounts(body) {
+  const { data: { session } } = await sb.auth.getSession();
+  let j = {}, r;
+  try { r = await fetch(CFG.url + '/functions/v1/testera-accounts', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: KEY,
+    ...(session ? { Authorization: 'Bearer ' + session.access_token } : {}) }, body: JSON.stringify(body) }); j = await r.json(); }
+  catch (e) { toast('تعذر الاتصال. تأكد من الإنترنت.', true); return null; }
+  if (!r.ok) { toast(j.error || 'تعذر التنفيذ', true); return null; }
+  return j;
+}
+const STAFF_DOMAIN = '@testera.hudoori.app';
+const toEmail = u => { const s = String(u).trim().toLowerCase(); return s.includes('@') ? s : s + STAFF_DOMAIN; };
 function setupKey() {
   view.innerHTML = `<div class="card" style="max-width:520px;margin:40px auto"><h1>إعداد الاتصال</h1>
    <p class="muted">ضع المفتاح العام (publishable / anon) من Supabase: Project Settings ← API Keys. لا تضع المفتاح السري.</p>
@@ -78,7 +90,7 @@ function nav() {
 async function route() {
   const [, page = 'home', id] = location.hash.split('/');
   nav();
-  if (!me) { const { data: { session } } = await sb.auth.getSession(); return session ? onboard() : login(); }
+  if (!me) { const { data: { session } } = await sb.auth.getSession(); if (page === 'setup' && !session) return setupShop(id || ''); return session ? inactive() : login(); }
   const R = { home, new: intake, orders, o: () => order(id), history, parts, market, settings: settingsView, audit };
   view.innerHTML = '<p class="muted pad">جاري التحميل…</p>';
   try { await (R[page] || home)(); } catch (e) { console.error(e); view.innerHTML = `<div class="alert bad">حدث خطأ: ${esc(e.message)}</div>`; }
@@ -87,29 +99,34 @@ async function route() {
 // ------------------------------------------------------------------ auth
 function login() {
   view.innerHTML = `<div class="card" style="max-width:440px;margin:40px auto"><h1>TESTERA</h1><p class="muted">نظام فحص الآيفون وشرائه وصيانته وتسعيره</p>
-   <form id="f"><div class="f"><label>البريد الإلكتروني</label><input name="email" type="email" required dir="ltr" autocomplete="username"></div>
-   <div class="f"><label>كلمة المرور</label><input name="password" type="password" required minlength="8" autocomplete="current-password"></div>
-   <div class="row"><button name="in">دخول</button><button type="button" class="sec" id="up">حساب جديد</button></div></form></div>`;
-  const go = async signup => {
-    const f = Object.fromEntries(new FormData($('#f')));
-    const { error, data } = signup ? await sb.auth.signUp(f) : await sb.auth.signInWithPassword(f);
-    if (error) return toast(error.message, true);
-    if (signup && !data.session) return toast('تم إنشاء الحساب. أكّد بريدك الإلكتروني ثم سجّل الدخول.');
+   <form id="f"><div class="f"><label>البريد أو اسم المستخدم</label><input name="u" required dir="ltr" autocomplete="username" autocapitalize="none"></div>
+   <div class="f"><label>كلمة المرور</label><input name="password" type="password" required autocomplete="current-password"></div>
+   <button>دخول</button></form><p class="small muted" style="margin:14px 0 0">الموظف ياخذ اسم المستخدم من المدير. ومحل جديد يدخل من رابط التفعيل.</p></div>`;
+  $('#f').onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    const { error } = await sb.auth.signInWithPassword({ email: toEmail(f.u), password: f.password });
+    if (error) return toast(/invalid/i.test(error.message) ? 'اسم المستخدم أو كلمة المرور غير صحيحة' : error.message, true);
     await loadMe(); location.hash = '#/home'; route();
   };
-  $('#f').onsubmit = e => { e.preventDefault(); go(false); };
-  $('#up').onclick = () => { if ($('#f').reportValidity()) go(true); };
 }
-function onboard() {
-  view.innerHTML = `<div class="g2" style="max-width:900px;margin:30px auto">
-   <form class="card" id="a"><h2>محل جديد (تصبح المدير)</h2><div class="f"><label>اسم المحل</label><input name="shop" required></div>
-     <div class="f"><label>اسمك</label><input name="name" required></div><button>إنشاء المحل</button></form>
-   <form class="card" id="b"><h2>الانضمام لمحل قائم</h2><div class="f"><label>رمز المحل (من المدير)</label><input name="code" required dir="ltr"></div>
-     <div class="f"><label>اسمك</label><input name="name" required></div><button>انضمام</button></form></div>`;
-  $('#a').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-    await q(sb.rpc('tx_bootstrap', { p_shop_name: f.shop, p_full_name: f.name })); await loadMe(); location.hash = '#/settings'; route(); };
-  $('#b').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-    await q(sb.rpc('tx_join', { p_code: f.code, p_full_name: f.name })); await loadMe(); location.hash = '#/home'; route(); };
+function setupShop(code) {
+  view.innerHTML = `<form class="card" id="s" style="max-width:480px;margin:30px auto"><h1>تفعيل محلك</h1><p class="muted">مرة وحدة بس، وتصير أنت المدير.</p>
+   <div class="f"><label>رمز التفعيل</label><input name="code" required dir="ltr" value="${esc(code)}"></div>
+   <div class="f"><label>اسم المحل</label><input name="shop" required></div><div class="f"><label>اسمك</label><input name="name" required></div>
+   <div class="f"><label>البريد (تدخل فيه)</label><input name="email" type="email" required dir="ltr" autocomplete="username"></div>
+   <div class="f"><label>كلمة مرور جديدة (8 أحرف أو أكثر)</label><input name="password" type="password" required minlength="8" autocomplete="new-password"></div>
+   <button>تفعيل ودخول</button></form>`;
+  $('#s').onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = $('button', e.target); b.disabled = true;
+    const ok = await accounts({ action: 'setup', ...f }); b.disabled = false; if (!ok) return;
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.trim().toLowerCase(), password: f.password });
+    if (error) { toast('تم التفعيل. سجّل الدخول.'); location.hash = '#/login'; return; }
+    await loadMe(); location.hash = '#/settings'; route();
+  };
+}
+function inactive() {
+  view.innerHTML = '<div class="card" style="max-width:440px;margin:40px auto"><h2>الحساب موقوف</h2><p class="muted">كلّم مدير المحل يفعّله لك.</p><button id="o" class="sec">خروج</button></div>';
+  $('#o').onclick = async () => { await sb.auth.signOut(); await loadMe(); location.hash = '#/login'; route(); };
 }
 
 // ------------------------------------------------------------------ dashboard
@@ -150,7 +167,7 @@ async function intake() {
     <div class="f"><label>رقم الهوية (اختياري حسب سياسة المحل)</label><input name="nid" dir="ltr"></div></div>
    <h2>الجهاز</h2><div class="alert info">إذا الجهاز يشتغل: اترك بيانات الجهاز فارغة. بعد التسجيل يبدأ الفحص عبر USB تلقائياً ويقرأ الموديل والسعة واللون وIMEI والرقم التسلسلي. اختر الموديل يدوياً فقط إذا الجهاز لا يعمل.</div><div class="grid">
     <div class="f"><label>الموديل (يُقرأ تلقائياً)</label><select name="pt"><option value="">يُقرأ من USB</option>${models.map(m => `<option value="${esc(m.product_type)}">${esc(m.marketing_name)}</option>`).join('')}</select></div>
-    <div class="f"><label>السعة (تُقرأ تلقائياً)</label><select name="gb"><option value="">تُقرأ من USB</option>${[64, 128, 256, 512, 1024].map(g => `<option>${g}</option>`).join('')}</select></div>
+    <div class="f"><label>السعة (تُقرأ تلقائياً)</label><select name="gb"><option value="">تُقرأ من USB</option>${[64, 128, 256, 512, 1024, 2048].map(g => `<option value="${g}">${g >= 1024 ? g / 1024 + 'TB' : g + 'GB'}</option>`).join('')}</select></div>
     <div class="f"><label>اللون</label><input name="color"></div>
     <div class="f"><label>IMEI</label><input name="imei" dir="ltr" inputmode="numeric"></div>
     <div class="f"><label>الرقم التسلسلي</label><input name="serial" dir="ltr"></div>
@@ -180,14 +197,13 @@ async function intake() {
       dev = (await sb.from('devices').select('id').or(ors).limit(1)).data?.[0];
     }
     const m = models.find(x => x.product_type === f.pt);
-    const devData = { product_type: f.pt, model_name: m?.marketing_name, storage_gb: f.gb ? +f.gb : null, color: f.color || null,
+    const devData = { product_type: f.pt || null, model_name: m?.marketing_name, storage_gb: f.gb ? +f.gb : null, color: f.color || null,
       imei: f.imei.trim() || null, serial: f.serial.trim() || null };
     if (dev) await q(sb.from('devices').update(Object.fromEntries(Object.entries(devData).filter(([, v]) => v != null))).eq('id', dev.id));
     else dev = await q(sb.from('devices').insert(devData).select().single());
     const o = await q(sb.from('orders').insert({ flow: f.flow, customer_id: c.id, device_id: dev.id, parent_order_id: parent?.id || null,
       received_condition: f.cond || null, customer_notes: f.notes || null, powers_on: f.on === 'true', testable: f.testable === 'true', agent_pending: f.on === 'true' && f.testable === 'true' }).select().single());
     toast('تم تسجيل الطلب ' + o.order_no);
-    window.open(`report.html?id=${o.id}&doc=receipt`, '_blank');
     location.hash = '#/o/' + o.id;
     if (o.agent_pending) { toast('وصّل الآيفون بكمبيوتر المحل الآن: الفحص يبدأ تلقائياً'); pollAgent(o.id); }
   };
@@ -226,9 +242,11 @@ async function loadOrder(id) {
   O = { o, results, parts, photos, overrides, defects, lines, log, parentResults };
   return O;
 }
-const TABS = [['tests', 'الفحص'], ['parts', 'القطع المستبدلة'], ['photos', 'الصور والعيوب'], ['grade', 'التقييم'], ['repair', 'الإصلاح والتكلفة'], ['price', 'التسعير'], ['docs', 'التقارير'], ['log', 'السجل']];
+const TABS = [['result', 'النتيجة'], ['tests', 'الفحص'], ['parts', 'القطع المستبدلة'], ['photos', 'الصور والعيوب'], ['grade', 'التقييم'], ['repair', 'الإصلاح والتكلفة'], ['price', 'التسعير'], ['docs', 'التقارير'], ['log', 'السجل']];
 async function order(id, tab) {
-  tab = tab || sessionStorage.getItem('tx_tab') || 'tests';
+  // كل طلب يفتح على النتيجة أول مرة، وبعدها على آخر تبويب
+  const [lastId, lastTab] = (sessionStorage.getItem('tx_tab') || '').split('|');
+  tab = tab || (lastId === id && lastTab) || 'result'; sessionStorage.setItem('tx_tab', id + '|' + tab);
   await loadOrder(id);
   const { o } = O, d = o.devices || {};
   const tested = testsFor(catalog, o.flow, d.product_type);
@@ -239,17 +257,20 @@ async function order(id, tab) {
    <div class="card" style="margin-top:12px"><div class="kv">
      <div><b>العميل</b>${esc(o.customers?.name)} <span dir="ltr">${esc(o.customers?.phone)}</span></div>
      <div><b>الجهاز</b>${esc(d.model_name || d.product_type || '—')} ${d.storage_gb ? d.storage_gb + 'GB' : ''} ${esc(d.color || '')}</div>
-     <div><b>IMEI</b><span dir="ltr">${esc(d.imei || '—')}</span></div><div><b>الرقم التسلسلي</b><span dir="ltr">${esc(d.serial || '—')}</span></div>
+     <div><b>IMEI</b><span dir="ltr">${esc(d.imei || '—')}</span></div><div><b>الرقم التسلسلي</b><span dir="ltr">${esc(d.serial || '—')}</span> <button class="sm sec" id="edev">تعديل بيانات الجهاز</button></div>
      <div><b>iOS</b>${esc(d.ios_version || '—')}</div><div><b>يعمل / قابل للفحص</b>${o.powers_on ? 'نعم' : 'لا'} / ${o.testable ? 'نعم' : 'لا'}</div>
      <div><b>تقدم الفحص</b>${done} / ${tested.length}<div class="bar"><i style="width:${done / Math.max(1, tested.length) * 100}%"></i></div></div></div>
      ${o.customer_notes ? `<p class="small"><b>ملاحظات العميل:</b> ${esc(o.customer_notes)}</p>` : ''}${o.received_condition ? `<p class="small"><b>الحالة عند الاستلام:</b> ${esc(o.received_condition)}</p>` : ''}</div>
-   ${(o.grade_detail?.critical || []).length ? `<div class="alert bad">عيوب حرجة: ${o.grade_detail.critical.map(esc).join(' · ')}</div>` : ''}
+   ${o.agent_error ? `<div class="alert bad">${esc(o.agent_error)}</div>` : ''}
+   ${o.agent_pending ? '<div class="alert info">بانتظار توصيل الآيفون بكمبيوتر الفحص. افتح قفله واضغط «وثوق».</div>' : ''}
    <nav class="tabs">${TABS.map(([k, t]) => `<a href="javascript:" data-t="${k}" class="${k === tab ? 'on' : ''}">${t}</a>`).join('')}</nav><div id="tab"></div>`;
   const acts = $('#acts');
-  acts.innerHTML = `<button class="sec sm" id="usb">فحص عبر USB</button><button class="sec sm" id="phone">الفحص التفاعلي على الجوال</button>` +
+  acts.innerHTML = `<button class="sec sm" id="usb">فحص عبر USB</button><button class="sec sm" id="phone">الفحص التفاعلي على الجوال</button><a class="btn sec sm" target="_blank" href="report.html?id=${o.id}&doc=receipt">إيصال الاستلام</a>` +
     (NEXT[o.status] || []).map(s => `<button class="sm ${['cancelled', 'rejected'].includes(s) ? 'danger' : ''}" data-st="${s}">← ${L.order[s]}</button>`).join('');
   $('#usb').onclick = async () => { await q(sb.from('orders').update({ agent_pending: true }).eq('id', o.id));
-    toast('تم إرسال الطلب لبرنامج الفحص. وصّل الآيفون بكمبيوتر المحل.'); pollAgent(o.id); };
+    const s = (await sb.from('my_shop').select('agent_seen_at').maybeSingle()).data;
+    const on = s?.agent_seen_at && Date.now() - new Date(s.agent_seen_at) < 9e4;
+    on ? toast('وصّل الآيفون بكمبيوتر الفحص الآن') : toast('برنامج الفحص على الكمبيوتر مو شغّال. شغّله أول من ملف start.bat', true); pollAgent(o.id); order(o.id, tab); };
   $('#phone').onclick = () => phoneQR(o);
   $$('[data-st]', acts).forEach(b => b.onclick = async () => {
     const s = b.dataset.st;
@@ -259,13 +280,14 @@ async function order(id, tab) {
       return toast('صوّر الجهاز بعد الإصلاح قبل التسليم (أو تجاوز بصلاحية المدير)', true);
     await q(sb.from('orders').update({ status: s }).eq('id', o.id)); order(o.id, tab);
   });
-  $$('[data-t]').forEach(a => a.onclick = () => { sessionStorage.setItem('tx_tab', a.dataset.t); order(o.id, a.dataset.t); });
-  await ({ tests: tabTests, parts: tabParts, photos: tabPhotos, grade: tabGrade, repair: tabRepair, price: tabPrice, docs: tabDocs, log: tabLog }[tab] || tabTests)();
+  $$('[data-t]').forEach(a => a.onclick = () => order(o.id, a.dataset.t));
+  $('#edev').onclick = editDevice;
+  await ({ result: tabResult, tests: tabTests, parts: tabParts, photos: tabPhotos, grade: tabGrade, repair: tabRepair, price: tabPrice, docs: tabDocs, log: tabLog }[tab] || tabResult)();
 }
 function pollAgent(id) {
   let n = 0; const t = setInterval(async () => {
     const r = (await sb.from('orders').select('agent_pending').eq('id', id).single()).data;
-    if (!r?.agent_pending) { clearInterval(t); toast('وصلت قراءات الجهاز من USB'); if (location.hash.includes(id)) order(id, 'tests'); }
+    if (!r?.agent_pending) { clearInterval(t); toast('وصلت قراءات الجهاز من USB'); if (location.hash.includes(id)) order(id, 'result'); }
     if (++n > 120) clearInterval(t);
   }, 3000);
 }
@@ -276,7 +298,7 @@ function phoneQR(o) {
    <div class="row"><button id="cp">نسخ الرابط</button><button class="sec" id="rf">تحديث النتائج</button></div>`);
   try { new QRCode($('#qr', m.el), { text: url, width: 220, height: 220 }); } catch (e) { $('#qr', m.el).textContent = 'تعذر إنشاء QR'; }
   $('#cp', m.el).onclick = () => navigator.clipboard?.writeText(url).then(() => toast('تم النسخ'), () => toast('انسخ الرابط يدوياً', true));
-  $('#rf', m.el).onclick = () => { m.close(); order(o.id, 'tests'); };
+  $('#rf', m.el).onclick = () => { m.close(); order(o.id, 'result'); };
 }
 
 function valueText(code, v) {
@@ -286,12 +308,74 @@ function valueText(code, v) {
     bat_cycles: () => v.cycles != null ? `${v.cycles} دورة` : '', bat_temp: () => v.c != null ? `${v.c}°` : '',
     dev_activation: () => v.state || '', dev_findmy: () => v.enabled === true ? 'مفعّل' : v.enabled === false ? 'غير مفعّل' : '',
     dev_panics: () => v.count != null ? `${v.count} خلال 30 يوماً` : '', dev_imei: () => v.imei || '', dev_serial: () => v.serial || '',
-    dev_ios: () => v.ios || '', dev_storage: () => v.gb ? v.gb + 'GB' : '', dev_model: () => v.product_type || '',
+    bat_service: () => v.flag === true ? 'يطلب صيانة' : v.flag === false ? 'ما يطلب صيانة' : '', dev_ios: () => v.ios || '', dev_storage: () => v.gb ? v.gb + 'GB' : '', dev_model: () => v.product_type || '',
     scr_touch: () => v.coverage != null ? `تغطية ${v.coverage}% · ${v.dead ?? 0} منطقة لم تستجب` : '',
     scr_multitouch: () => v.max != null ? `أقصى ${v.max} أصابع` : '', con_gps: () => v.accuracy ? `دقة ${Math.round(v.accuracy)} م` : '',
   }[code];
   const t = m ? m() : '';
   return t || (typeof v === 'object' ? Object.entries(v).filter(([k]) => k !== 'note').map(([k, x]) => `${k}: ${typeof x === 'object' ? JSON.stringify(x) : x}`).join(' · ') : String(v));
+}
+
+async function editDevice() {
+  const d = O.o.devices || {};
+  const v = await ask('بيانات الجهاز', [
+    { name: 'product_type', label: 'الموديل', type: 'select', options: { '': '—', ...Object.fromEntries(models.map(m => [m.product_type, m.marketing_name])) }, value: d.product_type || '' },
+    { name: 'storage_gb', label: 'السعة', type: 'select', options: { '': '—', 64: '64GB', 128: '128GB', 256: '256GB', 512: '512GB', 1024: '1TB', 2048: '2TB' }, value: String(d.storage_gb || '') },
+    { name: 'color', label: 'اللون', value: d.color }, { name: 'imei', label: 'IMEI', value: d.imei }, { name: 'serial', label: 'الرقم التسلسلي', value: d.serial }]);
+  if (!v) return;
+  await q(sb.from('devices').update({ product_type: v.product_type || null, model_name: models.find(m => m.product_type === v.product_type)?.marketing_name || null,
+    storage_gb: v.storage_gb ? +v.storage_gb : null, color: v.color.trim() || null, imei: v.imei.trim() || null, serial: v.serial.trim() || null }).eq('id', d.id));
+  if (O.o.agent_error) await q(sb.from('orders').update({ agent_error: null }).eq('id', O.o.id));
+  toast('تم الحفظ'); order(O.o.id);
+}
+
+// ------------------------------------------------------------------ النتيجة: وش الخلل، كم يكلف، وش تسوي
+async function diag() {
+  const pt = O.o.devices?.product_type;
+  const cat = await q(sb.from('parts_catalog').select('*').or(pt ? `product_type.eq."${pt}",product_type.is.null` : 'product_type.is.null'));
+  return diagnose({ flow: O.o.flow, productType: pt, catalog, results: O.results, defects: O.defects, partHistory: O.parts, partsCatalog: cat });
+}
+async function tabResult() {
+  const g = await diag(), buy = O.o.flow === 'purchase', cost = sar(g.cost) + (g.unpriced.length ? ' + قطع بدون سعر' : '');
+  const V = {
+    locked: ['bad', buy ? 'لا تشترِ هذا الجهاز' : 'الجهاز مقفول', 'مقفول على حساب iCloud أو غير مفعّل. خل صاحبه يسجل خروج من: الإعدادات ← اسمه ← تسجيل الخروج، ثم أعد الفحص.'],
+    incomplete: ['warn', 'الفحص ما اكتمل', `باقي ${g.missing.length} اختبارات أساسية قبل ${buy ? 'قرار الشراء' : 'النتيجة النهائية'}.`],
+    repair: ['warn', buy ? 'اشترِه بسعر ناقص الإصلاح' : 'يحتاج إصلاح', `${g.faults.length === 1 ? 'عطل واحد' : g.faults.length === 2 ? 'عطلين' : g.faults.length + ' أعطال'} · التكلفة على المحل ${cost}`],
+    review: ['warn', 'يحتاج نظرة فني', 'ما فيه خلل مؤكد، لكن فيه نقاط تحت تحتاج مراجعة.'],
+    clean: ['ok', buy ? 'سليم، مناسب للشراء' : 'الجهاز سليم', 'كل الاختبارات الأساسية نجحت وما ظهر خلل.'] }[g.verdict];
+  const how = { auto: 'كيبل USB', interactive: 'على شاشة الجوال', manual: 'الموظف' };
+  const lined = new Set(O.lines.map(l => l.part_id).filter(Boolean));
+  const list = (t, a, c) => a.length ? `<p><b>${t}:</b> ${a.map(x => pill(c, x)).join(' ')}</p>` : '';
+  $('#tab').innerHTML = `<div class="alert ${V[0]}" style="padding:20px"><div class="big">${V[1]}</div><div>${V[2]}</div></div>
+   ${g.faults.length ? `<div class="card"><h2>الأعطال والقطع المطلوبة</h2>${g.faults.map((f, i) => `<div class="fault"><div><b style="font-size:17px">${esc(f.label)}</b>
+      <div class="small muted">السبب: ${f.causes.map(esc).join('، ')}</div>
+      ${f.option ? `<div class="small">${esc(f.option.name)} · ${L.quality[f.option.quality]} · ${f.option.qty > 0 ? 'متوفر ' + f.option.qty : '<span style="color:var(--bad)">غير متوفر بالمخزون</span>'}</div>` : ''}</div>
+     <div class="fcost">${f.total == null ? pill('review', 'ما له سعر') : `<b>${sar(f.total)}</b><div class="small muted">${f.from === 'manual' ? 'كتبه الموظف' : `قطعة ${sar(f.cost)} + تركيب ${sar(f.labor)}`}</div>`}
+      ${f.total == null || f.from === 'manual' ? (isMgr() ? `<button class="sm sec" data-price="${i}">أضف سعر القطعة</button>` : '') : f.option && !lined.has(f.option.id) ? `<button class="sm sec" data-line="${i}">أضفها للإصلاح</button>` : f.option ? pill('pass', 'مضافة للإصلاح') : ''}</div></div>`).join('')}
+     <div class="row" style="justify-content:space-between;margin-top:12px"><b>إجمالي التكلفة على المحل</b><span class="big">${cost}</span></div></div>` : ''}
+   ${g.missing.length ? `<div class="card"><h2>الباقي من الفحص الأساسي</h2>${['auto', 'interactive', 'manual'].map(m => { const x = g.missing.filter(t => t.method === m);
+      return x.length ? `<div class="row" style="margin-bottom:10px"><b style="min-width:120px">${how[m]}</b><span class="sp">${x.map(t => pill('not_run', t.name)).join(' ')}</span>
+       <button class="sm" data-go="${m}">${{ auto: 'ابدأ فحص USB', interactive: 'افتح رمز الجوال', manual: 'سجّلها الآن' }[m]}</button></div>` : ''; }).join('')}</div>` : ''}
+   ${g.review.length || g.unknownPart.length || g.replaced.length ? `<div class="card"><h2>انتبه</h2>${list('تحتاج مراجعة', g.review, 'review')}${list('قطعة غير معروفة', g.unknownPart, 'fail')}${list('قطعة مستبدلة موثقة', g.replaced, 'info')}</div>` : ''}
+   <div class="row">${buy && g.verdict !== 'locked' ? '<button data-tab="price">احسب سعر الشراء</button>' : ''}${!buy && g.faults.length ? '<button data-tab="repair">جهّز عرض السعر للعميل</button>' : ''}
+     <button class="sec" data-tab="photos">الصور والعيوب</button><button class="sec" data-tab="docs">التقرير</button></div>`;
+  $$('[data-tab]').forEach(b => b.onclick = () => order(O.o.id, b.dataset.tab));
+  $$('[data-go]').forEach(b => b.onclick = () => ({ auto: () => $('#usb').click(), interactive: () => $('#phone').click(), manual: () => order(O.o.id, 'tests') })[b.dataset.go]());
+  $$('[data-line]').forEach(b => b.onclick = async () => {
+    b.disabled = true; const f = g.faults[+b.dataset.line], p = f.option, fee = Number(p.install_fee) || 0;
+    await q(sb.from('repair_lines').insert([{ order_id: O.o.id, kind: 'part', part_id: p.id, description: p.name, qty: 1, unit_cost: p.cost_price, unit_price: p.sell_price },
+      ...(fee ? [{ order_id: O.o.id, kind: 'labor', part_id: null, description: 'تركيب ' + p.name, qty: 1, unit_cost: 0, unit_price: fee }] : [])]));
+    toast('انضافت لبنود الإصلاح'); order(O.o.id, 'result');
+  });
+  $$('[data-price]').forEach(b => b.onclick = async () => {
+    const f = g.faults[+b.dataset.price], d = O.o.devices || {};
+    const v = await ask('سعر ' + f.label, [{ name: 'name', label: 'اسم القطعة', value: `${f.label} ${d.model_name || ''}`.trim(), required: true },
+      { name: 'quality', label: 'الجودة', type: 'select', options: L.quality, value: 'high' }, { name: 'cost_price', label: 'تكلفتها عليك', type: 'number', required: true, value: f.manual || '' },
+      { name: 'sell_price', label: 'سعرها للعميل', type: 'number', required: true }, { name: 'install_fee', label: 'أجرة التركيب', type: 'number', value: 0 }, { name: 'qty', label: 'الكمية عندك', type: 'number', value: 0 }]);
+    if (!v) return;
+    await q(sb.from('parts_catalog').insert({ name: v.name, part_key: f.part, product_type: d.product_type || null, quality: v.quality, cost_price: +v.cost_price, sell_price: +v.sell_price, install_fee: +v.install_fee || 0, qty: +v.qty || 0 }));
+    toast('انحفظ السعر، وبيستخدمه النظام مع كل جهاز من نفس الموديل'); order(O.o.id, 'result');
+  });
 }
 
 async function tabTests() {
@@ -311,20 +395,23 @@ async function tabTests() {
         ${r?.value ? `<span>${esc(valueText(t.code, r.value))}</span>` : ''}
         ${P[t.code] ? `<span class="muted">قبل الإصلاح:</span>${pill(P[t.code].status)}` : ''}</div>
       ${r?.notes ? `<div class="small">ملاحظة: ${esc(r.notes)}</div>` : ''}</div>
-     <div class="ctl"><select data-k="status">${opts(L.status, st)}</select><input data-k="repair_cost" type="number" placeholder="تكلفة الإصلاح المحتملة" value="${r?.repair_cost ?? ''}">
-       <input class="wide" data-k="notes" placeholder="ملاحظات الموظف" value="${esc(r?.notes || '')}"><button class="sm wide" data-save>حفظ النتيجة</button></div></div>`;
+     <div class="ctl"><div class="row wide quick">${[['pass', 'سليم'], ['fail', 'خلل'], ['review', 'مراجعة'], ['unavailable', 'تعذر']].map(([k, v]) =>
+        `<button class="sm ${st === k ? 'q-' + k : 'sec'}" data-set="${k}">${v}</button>`).join('')}</div>
+       <details class="wide" ${r?.notes || r?.repair_cost ? 'open' : ''}><summary class="small muted">ملاحظة أو تكلفة</summary><div class="row" style="margin-top:6px"><input data-k="notes" placeholder="ملاحظة" value="${esc(r?.notes || '')}" style="flex:2">
+       <input data-k="repair_cost" type="number" placeholder="التكلفة" value="${r?.repair_cost ?? ''}" style="flex:1"><button class="sm sec" data-save>حفظ</button></div></details></div></div>`;
    }).join('')}</div>`).join('');
-  $$('[data-save]').forEach(b => b.onclick = async () => {
-    const row = b.closest('.test'), code = row.dataset.c, prev = R[code];
-    const v = k => $(`[data-k=${k}]`, row).value;
-    const changedStatus = !prev || prev.status !== v('status');
-    await q(sb.from('test_results').upsert({ order_id: O.o.id, test_code: code, status: v('status'),
-      source: changedStatus ? 'manual' : prev.source, value: changedStatus ? null : prev.value,
-      notes: v('notes') || null, repair_cost: v('repair_cost') === '' ? null : +v('repair_cost'), tested_by: me.id, tested_at: new Date().toISOString() },
-      { onConflict: 'order_id,test_code' }));
-    if (O.o.status === 'received') await q(sb.from('orders').update({ status: 'inspecting' }).eq('id', O.o.id));
-    toast('تم الحفظ'); order(O.o.id, 'tests');
-  });
+  const save = async (row, status) => {
+    const code = row.dataset.c, prev = R[code], v = k => $(`[data-k=${k}]`, row).value;
+    if (!status) return toast('اختر النتيجة أول', true);
+    const changed = !prev || prev.status !== status;
+    const x = await q(sb.from('test_results').upsert({ order_id: O.o.id, test_code: code, status, source: changed ? 'manual' : prev.source, value: changed ? null : prev.value,
+      notes: v('notes') || null, repair_cost: v('repair_cost') === '' ? null : +v('repair_cost'), tested_by: me.id, tested_at: new Date().toISOString() }, { onConflict: 'order_id,test_code' }).select().single());
+    O.results = [...O.results.filter(r => r.test_code !== code), x];
+    if (O.o.status === 'received') { await q(sb.from('orders').update({ status: 'inspecting' }).eq('id', O.o.id)); return order(O.o.id, 'tests'); }
+    const y = scrollY; await tabTests(); scrollTo(0, y);
+  };
+  $$('[data-set]').forEach(b => b.onclick = () => save(b.closest('.test'), b.dataset.set));
+  $$('[data-save]').forEach(b => b.onclick = () => { const row = b.closest('.test'); save(row, R[row.dataset.c]?.status); });
 }
 
 async function tabParts() {
@@ -407,6 +494,7 @@ function annotate(photo, src) {
   const cv = $('#cv', m.el), ctx = cv.getContext('2d'), img = new Image(); img.crossOrigin = 'anonymous';
   let tool = 'circle', shapes = [], drag = null;
   const draw = () => {
+    if (!img.naturalWidth) return;
     ctx.drawImage(img, 0, 0, cv.width, cv.height); ctx.lineWidth = Math.max(3, cv.width / 220); ctx.strokeStyle = '#ff2d55'; ctx.fillStyle = '#ff2d55';
     ctx.font = `bold ${Math.max(18, cv.width / 30)}px sans-serif`;
     for (const s of [...shapes, drag].filter(Boolean)) {
@@ -463,7 +551,7 @@ async function tabGrade() {
 // ------------------------------------------------------------------ repair calculator & workflow
 async function tabRepair() {
   const pt = O.o.devices?.product_type;
-  const cat = await q(sb.from('parts_catalog').select('*, suppliers(name)').or(`product_type.eq.${pt},product_type.is.null`).order('name'));
+  const cat = await q(sb.from('parts_catalog').select('*, suppliers(name)').or(pt ? `product_type.eq."${pt}",product_type.is.null` : 'product_type.is.null').order('name'));
   const t = repairTotals(O.lines, settings().vat_rate);
   const techs = await q(sb.from('profiles').select('id,full_name,role').in('role', ['technician', 'manager']).eq('active', true));
   $('#tab').innerHTML = `<div class="card"><h2>حاسبة تكلفة الإصلاح</h2><div class="scroll"><table><thead><tr><th>النوع</th><th>البيان</th><th>الكمية</th>${isMgr() ? '<th>التكلفة على المحل</th>' : ''}<th>السعر للعميل</th><th>رُكّبت فعلاً</th><th></th></tr></thead><tbody>
@@ -512,12 +600,14 @@ async function tabPrice() {
   if (!d.product_type || !d.storage_gb) { $('#tab').innerHTML = '<div class="alert warn">حدد الموديل والسعة للجهاز أولاً (من الاستلام أو فحص USB).</div>'; return; }
   const mk = await q(sb.rpc('tx_market', { p_product: d.product_type, p_storage: d.storage_gb, p_condition: null }));
   const t = repairTotals(O.lines, 0);
-  const testCost = O.results.reduce((a, r) => a + (Number(r.repair_cost) || 0), 0) + O.defects.reduce((a, x) => a + (Number(x.repair_cost) || 0), 0);
+  const dg = await diag();
   const saved = O.o.quote?.type === 'purchase' ? O.o.quote.inputs : null;
-  const inp = saved || { expected_sale: mk.avg || '', parts: t.partsCost || testCost || 0, labor: t.labor || 0, expenses: s.pricing.expenses,
+  const inp = saved || { expected_sale: mk.avg || '', parts: t.partsCost || dg.partsCost || 0, labor: t.labor || dg.labor || 0, expenses: s.pricing.expenses,
     margin: s.pricing.margin, risk: s.pricing.risk, extra_margin: s.pricing.conservative_extra_margin };
   const isBuy = O.o.flow === 'purchase';
-  $('#tab').innerHTML = `<div class="card"><h2>سعر السوق — ${esc(d.model_name || d.product_type)} ${d.storage_gb}GB</h2>
+  const warn = !isBuy ? '' : dg.verdict === 'locked' ? '<div class="alert bad">لا تشترِ: الجهاز مقفول على حساب iCloud أو غير مفعّل.</div>'
+    : dg.missing.length ? `<div class="alert warn">السعر مبدئي: باقي ${dg.missing.length} اختبارات أساسية ما انعملت.</div>` : dg.unpriced.length ? `<div class="alert warn">السعر ما يشمل: ${dg.unpriced.map(esc).join('، ')}. أضف سعرها من «النتيجة».</div>` : '';
+  $('#tab').innerHTML = `${warn}<div class="card"><h2>سعر السوق — ${esc(d.model_name || d.product_type)} ${d.storage_gb}GB</h2>
    ${mk.count ? `<div class="grid"><div class="stat"><span>أقل سعر موثق</span><b>${sar(mk.min)}</b></div><div class="stat"><span>متوسط السعر</span><b>${sar(mk.avg)}</b></div>
      <div class="stat"><span>أعلى سعر موثق</span><b>${sar(mk.max)}</b></div><div class="stat"><span>آخر تحديث</span><b style="font-size:18px">${esc(mk.last_update)}</b><span>${mk.count} سعر خلال ${mk.days} يوماً</span></div></div>
      <details style="margin-top:10px"><summary>المصادر</summary><table>${mk.sources.map(x => `<tr><td>${esc(x.source)}</td><td>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">رابط</a>` : '—'}</td>
@@ -613,12 +703,12 @@ async function parts() {
    <div class="card scroll"><table class="stack"><thead><tr><th>القطعة</th><th>الموديل</th><th>الجودة</th><th>المورد</th><th>سعر الشراء</th><th>سعر البيع</th><th>التركيب</th><th>الضمان</th><th>الكمية</th><th>آخر تحديث</th><th></th></tr></thead><tbody>
    ${cat.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(mName(p.product_type))}</td><td>${L.quality[p.quality]}</td><td>${esc(p.suppliers?.name || '—')}</td><td>${sar(p.cost_price)}</td><td>${sar(p.sell_price)}</td>
      <td>${sar(p.install_fee)}</td><td>${p.warranty_days} يوم</td><td>${p.qty}</td><td>${fmtDate(p.updated_at)}</td><td>${isMgr() ? `<button class="sm sec" data-e="${p.id}">تعديل</button>` : ''} <button class="sm sec" data-h="${p.id}">السجل</button></td></tr>`).join('') || '<tr><td class="muted">لا توجد قطع بعد</td></tr>'}</tbody></table></div>
-   <div class="card"><h2>مقارنة الموردين</h2>${Object.values(groups).filter(g => g.length > 1).map(g => `<h3>${esc(g[0].part_key)} · ${esc(mName(g[0].product_type))}</h3><table>${g.sort((a, b) => a.cost_price - b.cost_price)
+   <div class="card"><h2>مقارنة الموردين</h2>${Object.values(groups).filter(g => g.length > 1).map(g => `<h3>${esc(PARTS_AR[g[0].part_key] || g[0].part_key)} · ${esc(mName(g[0].product_type))}</h3><table>${g.sort((a, b) => a.cost_price - b.cost_price)
      .map((p, i) => `<tr><td>${esc(p.suppliers?.name || '—')}</td><td>${L.quality[p.quality]}</td><td>${sar(p.cost_price)} ${i === 0 ? pill('pass', 'الأقل') : ''}</td><td>ضمان ${p.warranty_days} يوم</td><td>متوفر ${p.qty}</td></tr>`).join('')}</table>`).join('') || '<p class="muted">تظهر المقارنة عندما تتوفر نفس القطعة من أكثر من مورد.</p>'}</div>
    <div class="card"><h2>الموردون</h2><table>${sup.map(s => `<tr><td>${esc(s.name)}</td><td dir="ltr">${esc(s.phone || '')}</td><td>${esc(s.notes || '')}</td></tr>`).join('') || '<tr><td class="muted">—</td></tr>'}</table></div>`;
   const partForm = p => ask(p ? 'تعديل قطعة' : 'قطعة جديدة', [
     { name: 'name', label: 'اسم القطعة', value: p?.name, required: true },
-    { name: 'part_key', label: 'نوع القطعة', type: 'select', options: { screen: 'شاشة', battery: 'بطارية', rear_camera: 'كاميرا خلفية', front_camera: 'كاميرا أمامية', charging_port: 'منفذ شحن', speaker: 'سماعة', microphone: 'مايك', face_id: 'Face ID', back_glass: 'ظهر', buttons: 'أزرار', board_repair: 'إصلاح لوحة', other: 'أخرى' }, value: p?.part_key },
+    { name: 'part_key', label: 'نوع القطعة', type: 'select', options: PARTS_AR, value: p?.part_key },
     { name: 'product_type', label: 'الموديل المتوافق', type: 'select', options: { '': 'كل الموديلات', ...Object.fromEntries(models.map(m => [m.product_type, m.marketing_name])) }, value: p?.product_type || '' },
     { name: 'quality', label: 'درجة الجودة', type: 'select', options: L.quality, value: p?.quality },
     { name: 'supplier_id', label: 'المورد', type: 'select', options: { '': '—', ...Object.fromEntries(sup.map(s => [s.id, s.name])) }, value: p?.supplier_id || '' },
@@ -662,15 +752,20 @@ async function market() {
 // ------------------------------------------------------------------ settings (manager)
 async function settingsView() {
   if (!isMgr()) { view.innerHTML = '<div class="alert warn">الإعدادات للمدير فقط</div>'; return; }
+  shop = (await sb.from('my_shop').select('*').maybeSingle()).data || shop;
   const s = settings(), staff = await q(sb.from('profiles').select('*').order('created_at'));
   const num = (path, label, v) => `<div class="f"><label>${label}</label><input type="number" step="any" data-p="${path}" value="${esc(v)}"></div>`;
   view.innerHTML = `<h1>الإعدادات</h1><div class="g2">
    <form class="card" id="shopf"><h2>بيانات المحل</h2>${[['name', 'اسم المحل'], ['phone', 'الجوال'], ['address', 'العنوان'], ['cr_number', 'السجل التجاري'], ['vat_number', 'الرقم الضريبي']]
      .map(([k, l]) => `<div class="f"><label>${l}</label><input name="${k}" value="${esc(shop[k] || '')}"></div>`).join('')}<button>حفظ</button></form>
-   <div class="card"><h2>الموظفون والصلاحيات</h2><p class="small">رمز الانضمام للمحل: <b dir="ltr">${esc(shop.join_code)}</b> — يعطيه المدير للموظف ليسجل ثم ينضم.</p>
-    <table>${staff.map(p => `<tr><td>${esc(p.full_name)}</td><td><select data-r="${p.id}" ${p.id === me.id ? 'disabled' : ''}>${opts(L.role, p.role)}</select></td>
-      <td><label class="row" style="margin:0"><input type="checkbox" data-a="${p.id}" ${p.active ? 'checked' : ''} ${p.id === me.id ? 'disabled' : ''} style="width:auto"> نشط</label></td></tr>`).join('')}</table>
-    <p class="small" style="margin-top:12px">مفتاح برنامج الفحص (USB) لهذا المحل — ضعه في إعدادات البرنامج على كمبيوتر المحل:</p><code dir="ltr" style="word-break:break-all">${esc(shop.agent_key)}</code></div>
+   <div class="card"><h2>الموظفون</h2><table>${staff.map(p => `<tr><td>${esc(p.full_name)}</td><td><select data-r="${p.id}" ${p.id === me.id ? 'disabled' : ''}>${opts(L.role, p.role)}</select></td>
+      <td><label class="row" style="margin:0"><input type="checkbox" data-a="${p.id}" ${p.active ? 'checked' : ''} ${p.id === me.id ? 'disabled' : ''} style="width:auto"> نشط</label></td>
+      <td>${p.id === me.id ? '' : `<button class="sm sec" data-pw="${p.id}">كلمة مرور جديدة</button>`}</td></tr>`).join('')}</table><button id="ns" style="margin-top:12px">+ موظف</button>
+    <h2 style="margin-top:22px">كمبيوتر الفحص (كيبل USB)</h2><p>${shop.agent_seen_at && Date.now() - new Date(shop.agent_seen_at) < 9e4 ? pill('pass', 'متصل الآن') : pill('not_run', shop.agent_seen_at ? 'آخر اتصال ' + fmtDate(shop.agent_seen_at) : 'ما اتصل للحين')}</p>
+    <ol class="small" style="padding-inline-start:18px"><li>ثبّت على كمبيوتر المحل: <a href="https://www.python.org/downloads/windows/" target="_blank" rel="noopener">Python</a> (علّم على Add to PATH) وبرنامج «Apple Devices» من متجر مايكروسوفت.</li>
+     <li>نزّل الملفات الأربعة في مجلد واحد.</li><li>اضغط مرتين على start.bat وخله مفتوح.</li></ol>
+    <div class="row"><a class="btn sec sm" href="agent/testera_agent.py" download>testera_agent.py</a><a class="btn sec sm" href="agent/requirements.txt" download>requirements.txt</a><a class="btn sec sm" href="agent/start.bat" download>start.bat</a><button class="sm" id="cfg">config.json (خاص بمحلك)</button></div>
+    <p class="small muted">ملف config.json فيه مفتاح محلك، لا ترسله لأحد.</p></div>
    <form class="card" id="rules"><h2>قواعد التقييم والتسعير</h2>
     <h3>تصنيف البطارية (الحد الأدنى %)</h3><div class="grid">${num('battery.excellent', 'ممتازة', s.battery.excellent)}${num('battery.very_good', 'جيدة جداً', s.battery.very_good)}
      ${num('battery.good', 'جيدة', s.battery.good)}${num('battery.weak', 'ضعيفة (أقل منها: تحتاج استبدالاً)', s.battery.weak)}</div>
@@ -683,6 +778,13 @@ async function settingsView() {
     <label class="row"><input type="checkbox" id="rp" ${s.require_photos ? 'checked' : ''} style="width:auto"> الصور الإلزامية مطلوبة</label>
     <button style="margin-top:10px">حفظ القواعد</button></form></div>`;
   $('#shopf').onsubmit = async e => { e.preventDefault(); await q(sb.from('shops').update(Object.fromEntries(new FormData(e.target))).eq('id', me.shop_id)); await loadMe(); toast('تم الحفظ'); };
+  $('#cfg').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ supabase_url: CFG.url, supabase_key: KEY, agent_key: shop.agent_key }, null, 2)], { type: 'application/json' }));
+    a.download = 'config.json'; a.click(); };
+  $('#ns').onclick = async () => { const v = await ask('موظف جديد', [{ name: 'name', label: 'اسم الموظف', required: true }, { name: 'username', label: 'اسم المستخدم (حروف إنجليزية وأرقام)', required: true },
+      { name: 'password', label: 'كلمة المرور (8 أحرف أو أكثر)', type: 'password', required: true }, { name: 'role', label: 'الصلاحية', type: 'select', options: L.role, value: 'employee' }]);
+    if (v && await accounts({ action: 'staff_create', ...v })) { toast(`يدخل باسم المستخدم: ${v.username.trim().toLowerCase()}`); settingsView(); } };
+  $$('[data-pw]').forEach(b => b.onclick = async () => { const v = await ask('كلمة مرور جديدة', [{ name: 'password', label: '8 أحرف أو أكثر', type: 'password', required: true }]);
+    if (v && await accounts({ action: 'staff_password', user_id: b.dataset.pw, password: v.password })) toast('تغيّرت كلمة المرور'); });
   $$('[data-r]').forEach(x => x.onchange = async () => { await q(sb.from('profiles').update({ role: x.value }).eq('id', x.dataset.r)); toast('تم تحديث الصلاحية'); });
   $$('[data-a]').forEach(x => x.onchange = async () => { await q(sb.from('profiles').update({ active: x.checked }).eq('id', x.dataset.a)); toast('تم التحديث'); });
   $('#rules').onsubmit = async e => {

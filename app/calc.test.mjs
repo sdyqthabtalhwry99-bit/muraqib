@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { purchaseOptions, repairTotals, batteryClass, testsFor, missingPhotos } from './calc.js';
+import { purchaseOptions, repairTotals, batteryClass, testsFor, missingPhotos, diagnose } from './calc.js';
 
 // Spec example: 2000 - 250 - 100 - 50 - 300 - 100 = 1200
 const o = purchaseOptions({ expected_sale: 2000, parts: 250, labor: 100, expenses: 50, margin: 300, risk: 100, extra_margin: 100, market_min: 1900 });
@@ -33,3 +33,28 @@ assert.deepEqual(testsFor(cat, 'quick', null).map(x => x.code), ['scr_touch']);
 
 assert.equal(missingPhotos([{ slot: 'front', phase: 'before' }], [{ slot: 'back', phase: 'before' }]).length, 9);
 console.log('calc tests: all passed');
+
+// التشخيص
+{
+  const cat = ['dev_activation','dev_findmy','bat_health','scr_touch','scr_colors','cam_rear','cam_front','aud_speaker','aud_mic','sen_faceid','con_cell','port_charge']
+    .map(code => ({ code, name_ar: code, part: { bat_health: 'battery', scr_touch: 'screen', scr_colors: 'screen' }[code] || null, method: 'manual' }));
+  const all = (over = {}) => cat.map(c => ({ test_code: c.code, status: over[c.code] || 'pass' }));
+  const pc = [{ id: 1, part_key: 'screen', product_type: 'iPhone15,2', quality: 'high', cost_price: 400, sell_price: 600, install_fee: 50, qty: 0 },
+    { id: 2, part_key: 'screen', product_type: 'iPhone15,2', quality: 'high', cost_price: 450, sell_price: 650, install_fee: 50, qty: 2 },
+    { id: 3, part_key: 'screen', product_type: 'iPhone14,5', quality: 'high', cost_price: 100, sell_price: 200, install_fee: 0, qty: 5 }];
+  const d = x => diagnose({ flow: 'purchase', productType: 'iPhone15,2', catalog: cat, defects: [], partHistory: [], partsCatalog: pc, ...x });
+  assert.equal(d({ results: all() }).verdict, 'clean');
+  assert.equal(d({ results: [] }).verdict, 'incomplete'); assert.equal(d({ results: [] }).missing.length, 12);
+  assert.equal(d({ results: all({ dev_findmy: 'fail', scr_touch: 'fail' }) }).verdict, 'locked', 'iCloud يغلب كل شي');
+  assert.equal(d({ results: all({ dev_findmy: 'unavailable' }) }).verdict, 'incomplete', 'ما انقرأ القفل = ما نقول سليم');
+  const two = d({ results: all({ scr_touch: 'fail', scr_colors: 'fail' }), defects: [{ type: 'screen_crack', severity: 'severe' }] });
+  assert.equal(two.verdict, 'repair'); assert.equal(two.faults.length, 1, 'ثلاثة أسباب، شاشة وحدة');
+  assert.equal(two.faults[0].option.id, 2, 'المتوفرة قبل الأرخص غير المتوفرة'); assert.equal(two.cost, 500);
+  const un = d({ results: all({ bat_health: 'fail' }) }); assert.deepEqual(un.unpriced, ['بطارية']); assert.equal(un.cost, 0);
+  assert.equal(d({ results: all(), defects: [{ type: 'back_scratch', severity: 'minor' }] }).verdict, 'clean');
+  assert.equal(d({ results: all(), partHistory: [{ part: 'screen', state: 'unknown_part_msg' }] }).verdict, 'review');
+  const mute = [{ code: 'btn_mute', max_product: 'iPhone15' }, { code: 'btn_action', min_product: 'iPhone16' }, { code: 'cam_extra', skip_products: ['iPhone14,6'] }];
+  assert.deepEqual(testsFor(mute, 'repair', 'iPhone16,1').map(x => x.code), ['btn_action', 'cam_extra']);
+  assert.deepEqual(testsFor(mute, 'repair', 'iPhone14,6').map(x => x.code), ['btn_mute']);
+}
+console.log('كل الاختبارات نجحت');

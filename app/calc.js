@@ -61,16 +61,67 @@ export function batteryClass(pct, service, rules) {
 // Which tests apply to a flow / model
 export const QUICK = ['dev_activation','dev_findmy','bat_health','scr_touch','scr_colors','cam_rear','cam_front',
   'aud_speaker','aud_mic','sen_faceid','con_cell','port_charge','btn_power'];
+const famOf = pt => Number((String(pt || '').match(/iPhone(\d+)/) || [])[1]) || null;
+// نفس قاعدة tx_applies في قاعدة البيانات
 export function testsFor(catalog, flow, productType) {
-  const fam = productType ? Number((productType.match(/iPhone(\d+)/) || [])[1]) : null;
+  const fam = famOf(productType);
   return catalog.filter(t => {
-    if (flow === 'quick' && !QUICK.includes(t.code)) return false;
-    if (t.min_product && fam != null) {
-      const minFam = Number((t.min_product.match(/iPhone(\d+)/) || [])[1]);
-      if (fam < minFam) return false;
-    }
+    if (flow === 'quick' && !(t.quick ?? QUICK.includes(t.code))) return false;
+    if (productType && (t.skip_products || []).includes(productType)) return false;
+    if (t.min_product && fam != null && fam < famOf(t.min_product)) return false;
+    if (t.max_product && fam != null && fam > famOf(t.max_product)) return false;
     return true;
   });
+}
+
+// ---------------------------------------------------------------- التشخيص: وش الخلل، وش القطعة، كم يكلف، وش القرار
+export const PARTS_AR = { screen: 'شاشة', battery: 'بطارية', rear_camera: 'كاميرا خلفية', front_camera: 'كاميرا أمامية', charging_port: 'منفذ شحن',
+  speaker: 'سماعة', microphone: 'مايك', face_id: 'Face ID', back_glass: 'ظهر', buttons: 'أزرار', board_repair: 'إصلاح لوحة', other: 'أخرى' };
+const DEFECT_PART = { screen_crack: 'screen', screen_scratch: 'screen', screen_spots: 'screen', back_crack: 'back_glass', back_scratch: 'back_glass',
+  frame_dent: 'other', frame_bend: 'other', lens_scratch: 'rear_camera', liquid_signs: 'board_repair', port_damage: 'charging_port' };
+const LOCKS = ['dev_activation', 'dev_findmy'];
+// بدون هذي الاختبارات ما نعطي قرار شراء
+export const MUST = ['dev_activation', 'dev_findmy', 'bat_health', 'scr_touch', 'scr_colors', 'cam_rear', 'cam_front', 'aud_speaker', 'aud_mic', 'sen_faceid', 'con_cell', 'port_charge'];
+
+// أرخص قطعة لها سعر: للموديل نفسه أولاً، ثم العامة. المتوفرة قبل غير المتوفرة
+export function pickPart(partsCatalog, key, productType) {
+  const l = (partsCatalog || []).filter(p => p.part_key === key && p.quality !== 'unavailable' && (!p.product_type || p.product_type === productType));
+  const rank = p => (p.product_type ? 0 : 2) + (Number(p.qty) > 0 ? 0 : 1);
+  return l.sort((a, b) => rank(a) - rank(b) || a.cost_price - b.cost_price)[0] || null;
+}
+
+export function diagnose({ flow, productType, catalog, results, defects, partHistory, partsCatalog }) {
+  const tests = testsFor(catalog, flow, productType), R = Object.fromEntries((results || []).map(r => [r.test_code, r]));
+  const groups = {}, review = [], locks = [];
+  const add = (part, name, why) => {
+    const g = groups[part] = groups[part] || { part, label: PARTS_AR[part] || part, causes: [], manual: 0 };
+    g.causes.push(name); g.manual = Math.max(g.manual, Number(why.repair_cost) || 0);
+  };
+  for (const t of tests) {
+    const r = R[t.code]; if (!r) continue;
+    if (r.status === 'review') review.push(t.name_ar);
+    if (r.status !== 'fail') continue;
+    if (LOCKS.includes(t.code)) locks.push(t.name_ar); else add(t.part || 'other', t.name_ar, r);
+  }
+  for (const d of defects || []) {
+    const part = DEFECT_PART[d.type];
+    // الخدوش الخفيفة تنقص السعر لكنها ما تحتاج قطعة إلا إذا كانت شديدة أو كتب الموظف تكلفة
+    const cosmetic = ['screen_scratch', 'back_scratch', 'frame_dent', 'lens_scratch'].includes(d.type) && d.severity !== 'severe';
+    if (Number(d.repair_cost) > 0 || (part && !cosmetic)) add(part || 'other', L.defect[d.type] + (d.location ? ` (${d.location})` : ''), d);
+  }
+  const faults = Object.values(groups).map(g => {
+    const p = pickPart(partsCatalog, g.part, productType);
+    const cost = p ? r2(p.cost_price) : g.manual || null, labor = p ? r2(p.install_fee) : 0;
+    return { ...g, option: p, cost, labor, price: p ? r2(p.sell_price) : g.manual || null, total: cost == null ? null : r2(cost + labor), from: p ? 'catalog' : g.manual ? 'manual' : null };
+  });
+  const unknownPart = (partHistory || []).filter(p => p.state === 'unknown_part_msg').map(p => L.part[p.part]);
+  const replaced = (partHistory || []).filter(p => p.state === 'replaced_verified').map(p => L.part[p.part]);
+  const done = c => ['pass', 'fail', 'review'].includes(R[c]?.status);
+  const missing = tests.filter(t => MUST.includes(t.code) && !done(t.code)).map(t => ({ code: t.code, name: t.name_ar, method: t.method }));
+  const cost = r2(faults.reduce((s, f) => s + (f.total || 0), 0)), unpriced = faults.filter(f => f.total == null).map(f => f.label);
+  const verdict = locks.length ? 'locked' : missing.length ? 'incomplete' : faults.length ? 'repair' : (review.length || unknownPart.length) ? 'review' : 'clean';
+  return { verdict, locks, faults, review, unknownPart, replaced, missing, cost, unpriced,
+    partsCost: r2(faults.reduce((s, f) => s + (f.cost || 0), 0)), labor: r2(faults.reduce((s, f) => s + (f.labor || 0), 0)) };
 }
 
 // Mandatory photos
@@ -88,6 +139,7 @@ export function missingPhotos(photos, overrides, phase = 'before') {
 
 // Labels
 export const L = {
+  slot: { ...Object.fromEntries(PHOTO_SLOTS), damage: 'منطقة متضررة' },
   status: { pass: 'سليم', fail: 'يوجد خلل', review: 'يحتاج مراجعة فني', not_run: 'لم يتم الاختبار', unavailable: 'تعذر الاختبار تقنياً' },
   source: { auto: 'آلي (USB)', interactive: 'تفاعلي', manual: 'يدوي' },
   section: { device: 'معلومات الجهاز', battery: 'البطارية', screen: 'الشاشة واللمس', camera: 'الكاميرات',

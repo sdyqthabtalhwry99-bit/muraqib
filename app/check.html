@@ -37,6 +37,7 @@ const token = new URLSearchParams(location.search).get('t');
 const m = document.getElementById('m'), full = document.getElementById('full'), ov = document.getElementById('ov');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ST = { pass: 'سليم', fail: 'يوجد خلل', review: 'يحتاج مراجعة', unavailable: 'تعذر', not_run: 'لم يتم' };
+const HOW = { scr_touch: 'مرّر إصبعك على الشاشة كاملة حتى تخضر كل المربعات. ينتهي لحاله.' };
 let sb, info;
 
 async function load() {
@@ -47,8 +48,9 @@ async function load() {
   info = data;
   document.getElementById('hd').textContent = `${data.shop} · طلب ${data.order_no} · ${data.model || ''}`;
   if (!data.open) { m.innerHTML = '<div class="msg">هذا الطلب مغلق.</div>'; return; }
-  m.innerHTML = '<div class="msg">هذه الصفحة تفحص الجهاز الذي تفتحها عليه. نفّذ كل اختبار، والنتيجة تُرسل للمحل مباشرة. لا تُرسل أي نتيجة بدون تنفيذ الاختبار.</div>' +
-    data.tests.map(t => `<div class="t"><div><b>${esc(t.name)}</b><small>${esc(t.how)}</small></div><span class="p ${t.status || ''}">${ST[t.status || 'not_run']}</span>
+  m.innerHTML = '<div class="msg">هذه الصفحة تفحص الجهاز الذي تفتحها عليه. نفّذ كل اختبار، والنتيجة تُرسل للمحل مباشرة.</div>' +
+    (() => { const d = data.tests.filter(t => t.status).length; return `<div class="msg"><b>${d === data.tests.length ? 'اكتمل الفحص. ارجع لشاشة المحل.' : `تم ${d} من ${data.tests.length}`}</b></div>`; })() +
+    data.tests.map(t => `<div class="t"><div><b>${esc(t.name)}</b><small>${esc(HOW[t.code] || t.how)}</small></div><span class="p ${t.status || ''}">${ST[t.status || 'not_run']}</span>
       <button data-c="${t.code}">${t.status ? 'إعادة' : 'ابدأ'}</button></div>`).join('');
   m.querySelectorAll('[data-c]').forEach(b => b.onclick = () => (T[b.dataset.c] || (() => alert('غير مدعوم')))());
 }
@@ -63,7 +65,7 @@ function choose(text, opts) { // opts: [[label, status, value, cls]]
   return new Promise(res => ov.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { ov.style.display = 'none'; res(opts[+b.dataset.i]); }));
 }
 function openFull(html) { full.innerHTML = html; full.style.display = 'block'; try { document.documentElement.requestFullscreen?.(); } catch (e) {} }
-function closeFull() { full.style.display = 'none'; full.innerHTML = ''; ov.style.display = 'none'; try { document.exitFullscreen?.(); } catch (e) {} }
+function closeFull() { full.style.display = 'none'; full.innerHTML = ''; ov.style.display = 'none'; if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); }
 
 const T = {
   scr_touch() {
@@ -74,10 +76,20 @@ const T = {
     g.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.touches) hit(t.clientX, t.clientY); }, { passive: false });
     g.addEventListener('touchstart', e => { e.preventDefault(); for (const t of e.touches) hit(t.clientX, t.clientY); }, { passive: false });
     g.addEventListener('pointermove', e => { if (e.buttons) hit(e.clientX, e.clientY); });
-    setTimeout(() => choose('مرّر إصبعك على كل المربعات حتى تصبح خضراء، ثم اضغط إنهاء.', [['إنهاء', 'done']]).then(() => {
-      const on = cells.filter(c => c.classList.contains('on')).length, cov = Math.round(on / cells.length * 100);
-      send('scr_touch', cov === 100 ? 'pass' : 'fail', { coverage: cov, dead: cells.length - on, cells: cells.length });
-    }), 300);
+    // الشاشة كاملة بدون أي زر فوقها، وإلا المربعات اللي تحته ما تنلمس أبداً. ينتهي لحاله إذا اكتملت، أو بعد 6 ثوانٍ بدون مربع جديد
+    let last = Date.now(), n0 = 0, asking = false;
+    const count = () => cells.filter(c => c.classList.contains('on')).length;
+    const finish = () => { clearInterval(iv); const on = count(), dead = cells.length - on, cov = Math.round(on / cells.length * 100);
+      send('scr_touch', dead === 0 ? 'pass' : dead <= 2 ? 'review' : 'fail', { coverage: cov, dead, cells: cells.length }); };
+    const iv = setInterval(async () => {
+      if (!g.isConnected) return clearInterval(iv);
+      const n = count(); if (n !== n0) { n0 = n; last = Date.now(); }
+      if (n === cells.length) return finish();
+      if (asking || Date.now() - last < 6000) return;
+      asking = true;
+      const r = await choose(`باقي ${cells.length - n} مربع ما استجاب.`, [['أكمل اللمس', 'go'], ['المربعات الباقية ما تستجيب', 'end', null, 'bad']]);
+      asking = false; last = Date.now(); if (r[1] === 'end') finish();
+    }, 200);
   },
   scr_multitouch() {
     openFull('<div id="mt" style="position:absolute;inset:0;color:#fff;display:grid;place-items:center;font-size:42px;font-weight:700">0</div>');
@@ -90,7 +102,9 @@ const T = {
     const colors = [['#ff0000', 'أحمر'], ['#00ff00', 'أخضر'], ['#0000ff', 'أزرق'], ['#ffffff', 'أبيض'], ['#000000', 'أسود'], ['#808080', 'رمادي (للبقع والاحتراق)']];
     for (const [c, n] of colors) {
       openFull(`<div style="position:absolute;inset:0;background:${c}"></div>`);
-      await choose(`${n}: افحص الشاشة بحثاً عن بكسلات ميتة أو بقع أو آثار احتراق.`, [['التالي', 'n', null, 'sec']]);
+      // بدون شريط فوق اللون: الشاشة كلها لازم تنشاف. اللمسة تنقل للي بعده
+      await choose(`بيظهر اللون ${n} على كامل الشاشة. دوّر على نقاط ميتة أو بقع، ثم المس الشاشة للانتقال.`, [['اعرض', 'n', null, 'sec']]);
+      await new Promise(r => setTimeout(() => full.addEventListener('click', r, { once: true }), 250));
     }
     const r = await choose('النتيجة؟', [['لا توجد مشاكل', 'pass'], ['بكسلات ميتة', 'fail', { issue: 'dead_pixels' }, 'bad'], ['بقع', 'fail', { issue: 'spots' }, 'bad'],
       ['آثار احتراق Burn-in', 'fail', { issue: 'burn_in' }, 'bad'], ['غير متأكد', 'review', { issue: 'unsure' }, 'sec']]);

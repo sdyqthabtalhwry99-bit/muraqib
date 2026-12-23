@@ -6,10 +6,11 @@ The agent reads what iOS officially exposes over USB (lockdown, diagnostics rela
 crash reports) and sends it to that order. It never asks for an Apple ID, never
 bypasses Activation Lock, and sends "null" for anything it could not read.
 
-Requirements:  pip install -r requirements.txt
-Windows: install iTunes (or "Apple Devices") so the USB driver exists.
+Windows: install "Apple Devices" (Microsoft Store) for the USB driver, then double-click start.bat
 Linux:   sudo apt install usbmuxd
 """
+import asyncio
+import inspect
 import json
 import os
 import re
@@ -25,10 +26,10 @@ try:
     from pymobiledevice3.services.crash_reports import CrashReportsManager
     from pymobiledevice3.usbmux import list_devices
 except ImportError:
-    print("pymobiledevice3 غير مثبت. شغّل: pip install -r requirements.txt")
+    print("المكتبة غير مثبتة. شغّل start.bat وهو يثبتها.")
     sys.exit(1)
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 
 
 # ---------------------------------------------------------------- config
@@ -56,15 +57,20 @@ def rpc(url, key, fn, payload):
 
 
 # ---------------------------------------------------------------- reading
-def safe(fn, default=None):
+async def call(x):
+    """pymobiledevice3 made its API async; older releases return plain values. Support both."""
+    return await x if inspect.isawaitable(x) else x
+
+
+async def safe(fn, default=None):
     try:
-        return fn()
+        return await call(fn())
     except Exception as e:  # noqa: BLE001
         return default if default is not None else {"_error": str(e)}
 
 
-def read_storage_gb(lockdown):
-    total = safe(lambda: lockdown.get_value(domain="com.apple.disk_usage", key="TotalDiskCapacity"), 0)
+async def read_storage_gb(lockdown):
+    total = await safe(lambda: lockdown.get_value(domain="com.apple.disk_usage", key="TotalDiskCapacity"), 0)
     if not isinstance(total, int) or total <= 0:
         return None
     gb = total / 1e9
@@ -74,11 +80,13 @@ def read_storage_gb(lockdown):
     return round(gb)
 
 
-def read_battery(lockdown):
+async def read_battery(lockdown):
     diag = DiagnosticsService(lockdown)
-    data = safe(lambda: diag.get_battery(), {})
+    data = await safe(lambda: diag.get_battery(), {})
     if not data or "_error" in data:
-        data = safe(lambda: diag.ioregistry(name="AppleSmartBattery"), {}) or {}
+        data = await safe(lambda: diag.ioregistry(name="AppleSmartBattery"), {}) or {}
+    if "_error" in data:
+        data = {}
     design = data.get("DesignCapacity")
     raw_max = data.get("AppleRawMaxCapacity") or data.get("NominalChargeCapacity")
     bd = data.get("BatteryData") or {}
@@ -94,7 +102,8 @@ def read_battery(lockdown):
         "design_mah": design,
         "max_mah": raw_max,
         "temperature_c": round(temp / 100, 1) if isinstance(temp, (int, float)) else None,
-        "service_flag": bool(data.get("PermanentFailureStatus") or bd.get("PermanentFailureStatus")),
+        # nothing read = unknown, not "no service needed"
+        "service_flag": bool(data.get("PermanentFailureStatus") or bd.get("PermanentFailureStatus")) if data else None,
         "raw": {k: v for k, v in data.items() if isinstance(v, (int, float, str, bool))},
     }
 
@@ -102,12 +111,12 @@ def read_battery(lockdown):
 PANIC_RE = re.compile(r"panic-(?:full|base)-(\d{4}-\d{2}-\d{2})")
 
 
-def read_panics(lockdown):
+async def read_panics(lockdown):
     cutoff = datetime.now() - timedelta(days=30)
     names, count = [], 0
     try:
         crm = CrashReportsManager(lockdown)
-        for path in crm.ls("/", depth=2):
+        for path in await call(crm.ls("/", depth=2)):
             name = os.path.basename(str(path))
             m = PANIC_RE.search(name)
             if m and datetime.strptime(m.group(1), "%Y-%m-%d") >= cutoff:
@@ -118,24 +127,30 @@ def read_panics(lockdown):
     return {"count": count, "names": names[:20]}
 
 
-def read_device():
-    lockdown = create_using_usbmux()
-    v = lockdown.all_values
-    find_my = safe(lambda: lockdown.get_value(domain="com.apple.fmip", key="IsAssociated"), None)
-    battery = read_battery(lockdown)
-    panics = read_panics(lockdown)
+def color_name(c):
+    """Newer iPhones report a numeric code whose meaning changes per model: leave it to staff rather than guess."""
+    c = str(c or "").strip()
+    return "" if not c or c.isdigit() or c.startswith("#") else c
+
+
+async def read_device():
+    lockdown = await call(create_using_usbmux())
+    v = await call(lockdown.all_values)
+    find_my = await safe(lambda: lockdown.get_value(domain="com.apple.fmip", key="IsAssociated"), None)
+    battery = await read_battery(lockdown)
+    panics = await read_panics(lockdown)
     return {
         "udid": v.get("UniqueDeviceID"),
         "serial": v.get("SerialNumber"),
         "imei": v.get("InternationalMobileEquipmentIdentity"),
         "product_type": v.get("ProductType"),
         "model_number": (v.get("ModelNumber") or "") + (v.get("RegionInfo") or ""),
-        "color": str(v.get("DeviceEnclosureColor") or v.get("DeviceColor") or ""),
+        "color": color_name(v.get("DeviceEnclosureColor") or v.get("DeviceColor")),
         "ios_version": v.get("ProductVersion"),
         "activation_state": v.get("ActivationState"),
         "passcode_set": bool(v.get("PasswordProtected")),
         "find_my": find_my if isinstance(find_my, bool) else None,
-        "storage_gb": read_storage_gb(lockdown),
+        "storage_gb": await read_storage_gb(lockdown),
         "battery": battery,
         "panics": panics,
     }
@@ -149,7 +164,7 @@ def clean(d):
     return d
 
 
-def main():
+async def main():
     url, key, agent_key = load_config()
     print("📱 TESTERA agent جاهز. اضغط «فحص عبر USB» في الطلب ثم وصّل الآيفون …")
     while True:
@@ -157,32 +172,49 @@ def main():
             job = rpc(url, key, "tx_agent_next", {"p_key": agent_key})
         except Exception as e:  # noqa: BLE001
             print("⚠️ تعذر الاتصال بالخادم:", e)
-            time.sleep(5)
+            await asyncio.sleep(5)
             continue
         if not job:
-            time.sleep(2)
+            await asyncio.sleep(2)
             continue
         try:
-            devices = list_devices()
+            devices = await call(list_devices())
         except Exception:  # noqa: BLE001
             devices = []
         if not devices:
             print(f"⏳ الطلب {job['order_no']} ينتظر توصيل الآيفون …", end="\r")
-            time.sleep(2)
+            await asyncio.sleep(2)
             continue
         print(f"\n🔎 فحص الطلب {job['order_no']} …")
         try:
-            d = clean(read_device())
+            d = clean(await asyncio.wait_for(read_device(), 90))
         except Exception as e:  # noqa: BLE001
             print("❌ تعذر قراءة الجهاز:", e, "\n   افتح قفل الجوال واضغط «وثوق» (Trust) ثم أعد التوصيل.")
-            time.sleep(4)
+            await asyncio.sleep(4)
             continue
-        res = rpc(url, key, "tx_agent_submit", {"p_key": agent_key, "p_order": job["id"], "d": d})
+        try:
+            res = rpc(url, key, "tx_agent_submit", {"p_key": agent_key, "p_order": job["id"], "d": d})
+        except Exception as e:  # noqa: BLE001
+            print("⚠️ انقرأ الجوال لكن تعذر الإرسال، بيعيد المحاولة:", e)
+            await asyncio.sleep(5)
+            continue
+        if not res.get("ok"):
+            print("❌ الجوال الموصّل يختلف عن المسجل في الطلب. راجع الطلب في تيستيرا.")
+            await asyncio.sleep(3)
+            continue
         b = d["battery"]
         print(f"✅ تم: {d.get('product_type')} | بطارية {b.get('health_pct')}% ({res.get('battery_class')}) | "
               f"دورات {b.get('cycle_count')} | إعادة تشغيل مفاجئة {d['panics'].get('count')}")
-        time.sleep(3)
+        await asyncio.sleep(3)
 
 
 if __name__ == "__main__":
-    main()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # Windows console
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

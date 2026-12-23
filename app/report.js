@@ -53,7 +53,7 @@ async function main() {
     const { data: urls } = await sb.storage.from('testera-photos').createSignedUrls(usePh.map(p => p.path), 3600);
     const U = Object.fromEntries((urls || []).map(u => [u.path, u.signedUrl]));
     photosHtml = `<h2>الصور${doc === 'delivery' ? ' قبل الإصلاح وبعده' : ''}</h2><div class="photos">${usePh.map(p => `<figure><img src="${esc(U[p.path] || '')}" crossorigin="anonymous"><canvas data-ph="${p.id}"></canvas>
-      <figcaption>${esc(p.slot)} · ${p.phase === 'after' ? 'بعد' : 'قبل'}</figcaption></figure>`).join('')}</div>`;
+      <figcaption>${esc(L.slot[p.slot] || p.slot)} · ${p.phase === 'after' ? 'بعد' : 'قبل'}</figcaption></figure>`).join('')}</div>`;
   }
   const linesHtml = lines.length ? `<h2>بنود الإصلاح</h2><table><tr><th>البيان</th><th>النوع</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr>
     ${lines.map(l => `<tr><td>${esc(l.description)}</td><td>${L.kind[l.kind]}</td><td>${l.qty}</td><td>${sar(l.unit_price)}</td><td>${sar((l.kind === 'discount' ? -1 : 1) * l.qty * l.unit_price)}</td></tr>`).join('')}
@@ -87,7 +87,7 @@ async function main() {
   for (const cv of document.querySelectorAll('canvas[data-ph]')) {
     const img = cv.previousElementSibling, ds = defects.filter(x => x.photo_id === cv.dataset.ph);
     if (!ds.length) continue;
-    const go = () => { cv.width = img.clientWidth * 2; cv.height = img.clientHeight * 2; const x = cv.getContext('2d'); x.strokeStyle = x.fillStyle = '#ff2d55'; x.lineWidth = 4;
+    const go = () => { cv.style.height = img.clientHeight + 'px'; cv.width = img.clientWidth * 2; cv.height = img.clientHeight * 2; const x = cv.getContext('2d'); x.strokeStyle = x.fillStyle = '#ff2d55'; x.lineWidth = 4;
       for (const d of ds) for (const s of d.shapes || []) { const a = [s.x1 * cv.width, s.y1 * cv.height, s.x2 * cv.width, s.y2 * cv.height]; x.beginPath();
         if (s.t === 'circle') { x.ellipse((a[0] + a[2]) / 2, (a[1] + a[3]) / 2, Math.abs(a[2] - a[0]) / 2 + 1, Math.abs(a[3] - a[1]) / 2 + 1, 0, 0, 7); x.stroke(); }
         else if (s.t === 'rect') x.strokeRect(a[0], a[1], a[2] - a[0], a[3] - a[1]);
